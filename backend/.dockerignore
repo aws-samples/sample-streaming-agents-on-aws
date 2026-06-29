@@ -1,0 +1,45 @@
+# Exclude everything the Docker build doesn't need.
+#
+# Without this, `docker build .` copies the entire backend/ tree into the
+# build context — including .venv (500+ MB), .mypy_cache, .pytest_cache,
+# .hypothesis, etc. Build contexts of that size slow every build by minutes
+# and, worse, the .venv site-packages can shadow the /opt/venv the Dockerfile
+# installs, producing confusing import errors at runtime.
+
+# Python caches and build artifacts
+__pycache__
+*.py[cod]
+*.so
+*.egg
+*.egg-info
+.venv
+venv
+env
+.pytest_cache
+.mypy_cache
+.hypothesis
+.ruff_cache
+.tox
+.coverage
+htmlcov
+build
+dist
+
+# Tests don't ship to the container (image is runtime-only)
+tests
+
+# Local env + secrets
+.env
+.env.*
+*.pem
+*.key
+
+# Editor + OS
+.vscode
+.idea
+*.swp
+*.DS_Store
+
+# Git
+.git
+.gitignore

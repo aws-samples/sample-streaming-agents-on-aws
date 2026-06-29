@@ -1,0 +1,221 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+# Never run two CI runs for the same ref at the same time — cancel earlier in-flight runs.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  frontend:
+    name: Frontend (Next.js)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: agentic-streaming-pattern/frontend
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+          cache-dependency-path: agentic-streaming-pattern/frontend/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Unit tests
+        run: npm run test
+
+      - name: Format check
+        run: npm run format:check
+
+      - name: Next.js build (blocking)
+        run: npm run build
+
+  backend:
+    name: Backend (FastAPI / Strands)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: agentic-streaming-pattern/backend
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: agentic-streaming-pattern/backend/pyproject.toml
+
+      - name: Upgrade pip
+        run: pip install --upgrade pip
+
+      - name: Install project (editable) with dev extras
+        run: pip install -e ".[dev]"
+
+      - name: Ruff lint
+        run: ruff check .
+
+      - name: Ruff format check
+        run: ruff format --check .
+
+      - name: Mypy (strict)
+        run: mypy app
+
+      - name: Pytest
+        run: pytest
+
+  infra:
+    name: Infra (CDK TypeScript)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: agentic-streaming-pattern/infra
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+          cache-dependency-path: agentic-streaming-pattern/infra/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Format check
+        run: npm run format:check
+
+      - name: Unit tests
+        run: npm run test
+
+      - name: CDK synth (blocking cdk-nag gate)
+        run: npx cdk synth --quiet
+
+      # Belt-and-suspenders: ensure nobody accidentally removes the
+      # AwsSolutionsChecks aspect. `cdk synth` above already enforces nag
+      # rules, but this grep protects against a silent delete of the aspect.
+      - name: cdk-nag aspect present
+        run: grep -R "AwsSolutionsChecks" bin/ lib/
+
+  shared:
+    name: Shared (OpenAPI + types)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: agentic-streaming-pattern/shared
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install PyYAML
+        run: pip install pyyaml
+
+      - name: Validate openapi.yaml (YAML parse)
+        run: python -c "import yaml; yaml.safe_load(open('openapi.yaml'))"
+
+      - name: Setup Node 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Redocly lint (errors fail; warnings OK)
+        run: npx --yes @redocly/cli@latest lint openapi.yaml
+
+      - name: Regenerate types script
+        run: bash scripts/regenerate-types.sh
+
+      - name: Python types sanity import
+        working-directory: agentic-streaming-pattern
+        run: PYTHONPATH=. python -c "from shared.types.python.sse import SseEvent, Principal; print('ok')"
+
+      - name: TS types compile
+        working-directory: agentic-streaming-pattern/frontend
+        run: |
+          npm ci
+          npx tsc --noEmit --strict --moduleResolution bundler --target es2022 --module esnext --esModuleInterop --skipLibCheck ../shared/types/typescript/index.ts
+
+  security:
+    name: Security (Trivy + gitleaks)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          # gitleaks needs full history to diff secrets across commits
+          fetch-depth: 0
+
+      - name: Trivy filesystem scan (fail on CRITICAL/HIGH)
+        uses: aquasecurity/trivy-action@0.24.0
+        with:
+          scan-type: "fs"
+          scan-ref: "agentic-streaming-pattern/"
+          severity: "CRITICAL,HIGH"
+          exit-code: "1"
+          ignore-unfixed: true
+          format: "table"
+
+      - name: Trivy filesystem scan (SARIF upload, informational)
+        if: ${{ !cancelled() }}
+        uses: aquasecurity/trivy-action@0.24.0
+        with:
+          scan-type: "fs"
+          scan-ref: "agentic-streaming-pattern/"
+          severity: "CRITICAL,HIGH,MEDIUM"
+          format: "sarif"
+          output: "trivy-results.sarif"
+          exit-code: "0"
+
+      - name: Upload Trivy SARIF to GitHub Code Scanning
+        if: ${{ !cancelled() }}
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: "trivy-results.sarif"
+          category: "trivy-fs"
+
+      - name: gitleaks (secret scan)
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

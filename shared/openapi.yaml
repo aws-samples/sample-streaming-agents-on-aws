@@ -1,0 +1,416 @@
+openapi: 3.1.0
+info:
+  title: Agentic Streaming Pattern — Agent Service API
+  version: 0.1.0
+  description: |
+    HTTP contract for the internal agent service used by the Agentic Streaming
+    Pattern. Consumed by the Next.js BFF (never exposed to the public internet)
+    and mirrored into hand-written TypeScript and Python types in
+    `shared/types/`.
+
+    Source of truth: `.kiro/specs/agentic-streaming-pattern/design.md`
+    (§3.2 Frontend BFF ↔ Agent interface, §3.3 Agent public surface,
+    §6.2 Principal + Service-token types, §6.3 SSE event envelope).
+
+    OpenAPI does not natively model Server-Sent Events. The 200 response on
+    `POST /invoke-streaming/{session_id}` is `text/event-stream`; the
+    individual SSE event payloads (`delta`, `tool_call`, `tool_result`,
+    `error`, `done`) are described by the `SseEvent` `oneOf` schema in
+    `components.schemas` so clients can generate typed parsers.
+  contact:
+    name: Agentic Streaming Pattern Authors
+  license:
+    name: MIT-0
+    identifier: MIT-0
+
+servers:
+  - url: https://{appDomain}
+    description: |
+      Internal-VPC target group for the agent ECS service. Reachable only from
+      the frontend BFF task security group (`sg-frontend`) via private
+      networking. NOT a public endpoint.
+    variables:
+      appDomain:
+        default: agent.internal.local
+        description: Internal DNS name resolved inside the VPC.
+
+security:
+  - serviceToken: []
+    principal: []
+
+paths:
+  /invoke-streaming/{session_id}:
+    post:
+      operationId: invokeStreaming
+      summary: Stream an agent turn for a session.
+      description: |
+        Runs one agent turn against Bedrock with Strands tool-use. Persists the
+        user message before streaming and the assistant message after streaming
+        completes (even on partial failure, flagged `truncated=true`). Returns
+        a Server-Sent Events stream of `SseEvent` payloads terminated by a
+        single `done` event, or a single `error` event on failure.
+      parameters:
+        - name: session_id
+          in: path
+          required: true
+          description: UUID v4 identifying the conversation session.
+          schema:
+            type: string
+            format: uuid
+            pattern: "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+        - name: X-Service-Token
+          in: header
+          required: true
+          description: |
+            HMAC-SHA256 service token in the form `v1.<timestamp>.<hex64>`
+            where `<timestamp>` is a 10-digit epoch-seconds value and
+            `<hex64>` is the hex-encoded HMAC of `ts + "." + sha256(body)`
+            computed with the shared secret. Must be within ±60 seconds of
+            server clock. Verified with constant-time comparison.
+          schema:
+            type: string
+            pattern: "^v1\\.\\d{10}\\.[0-9a-f]{64}$"
+        - name: X-Principal
+          in: header
+          required: true
+          description: |
+            Compact JWS (HS256) carrying the end-user principal claims.
+            Payload conforms to the `PrincipalClaims` schema. Rejected if
+            `exp <= now`.
+          schema:
+            type: string
+            pattern: "^[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+$"
+        - name: X-Request-Id
+          in: header
+          required: true
+          description: |
+            UUID v4 correlation id. Propagated to CloudWatch structured logs.
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/StreamRequest"
+      responses:
+        "200":
+          description: |
+            Server-Sent Events stream. The response body is a sequence of SSE
+            frames; each frame's `data:` line is a JSON document conforming to
+            one of the `SseEvent` variants (discriminated on the `event`
+            property). A terminating `DoneEvent` is always emitted on success;
+            a single `ErrorEvent` is emitted on failure. Keepalive SSE comment
+            frames are sent every 15 seconds while idle.
+          headers:
+            Cache-Control:
+              description: Required to prevent intermediaries from buffering.
+              schema:
+                type: string
+                const: no-cache
+            Connection:
+              description: Required for long-lived HTTP/1.1 streaming.
+              schema:
+                type: string
+                const: keep-alive
+          content:
+            text/event-stream:
+              schema:
+                description: |
+                  Pseudo-schema — the transport is a newline-delimited SSE
+                  stream, not a JSON document. Each frame's `data:` line
+                  conforms to `SseEvent`.
+                $ref: "#/components/schemas/SseEvent"
+        "400":
+          description: Validation failure (malformed body, invalid session_id).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: |
+            HMAC service-token or JWS principal verification failed. Response
+            body carries no detail beyond a generic message to avoid leaking
+            timing or header information.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: |
+            Session ownership mismatch — `Sessions.user_id` does not match
+            the principal's `sub` claim.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "429":
+          description: |
+            Downstream Bedrock throttle propagated to the caller. Clients
+            should retry with exponential backoff.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "500":
+          description: Unexpected internal error.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+
+  /healthz:
+    get:
+      operationId: health
+      summary: Liveness probe.
+      description: |
+        Returns a small JSON document indicating process health. Used by the
+        ECS task health check and by the ALB target group. Does not require
+        authentication — but is only reachable from inside the VPC.
+      security: []
+      responses:
+        "200":
+          description: Service is healthy.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthStatus"
+
+components:
+  securitySchemes:
+    serviceToken:
+      type: apiKey
+      in: header
+      name: X-Service-Token
+      description: |
+        HMAC-SHA256 service token in the format `v1.<timestamp>.<hex64>`.
+        `<timestamp>` is epoch seconds (10 digits); `<hex64>` is the hex
+        digest of `HMAC_SHA256(secret, f"{ts}.{sha256(body)}")`. A ±60 second
+        replay window is enforced with constant-time comparison.
+    principal:
+      type: apiKey
+      in: header
+      name: X-Principal
+      description: |
+        Compact JWS (HS256) signed by the BFF carrying the `PrincipalClaims`
+        payload for the authenticated end user. Verified against a secret
+        loaded from Secrets Manager; `exp` is enforced.
+
+  schemas:
+    PrincipalClaims:
+      type: object
+      description: |
+        End-user identity claims signed into the `X-Principal` JWS by the BFF
+        after it validates the Cognito ID token.
+      required: [sub, email, roles, iat, exp]
+      additionalProperties: false
+      properties:
+        sub:
+          type: string
+          description: Stable user identifier (Cognito `sub` claim).
+        email:
+          type: string
+          format: email
+        roles:
+          type: array
+          items:
+            type: string
+        iat:
+          type: integer
+          format: int64
+          description: Issued-at, epoch seconds.
+        exp:
+          type: integer
+          format: int64
+          description: Expiry, epoch seconds.
+
+    StreamRequest:
+      type: object
+      description: Body of `POST /invoke-streaming/{session_id}`.
+      required: [message]
+      additionalProperties: false
+      properties:
+        message:
+          type: string
+          minLength: 1
+          maxLength: 16384
+          description: The user's message for this turn.
+        context_hints:
+          type: [object, "null"]
+          additionalProperties: true
+          description: |
+            Optional hints from the BFF (e.g., current page, feature flags).
+            Opaque to the agent service in v1. Null-permitted per JSON Schema
+            2020-12 (OpenAPI 3.1 drops the `nullable` keyword).
+
+    ToolCall:
+      type: object
+      description: |
+        Persisted representation of a single tool invocation (see Design §6.1).
+        Wire-facing — the SSE `tool_call` event uses a separate inline shape.
+      required: [name, args_hash, result_ref]
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+        args_hash:
+          type: string
+          description: SHA-256 of the canonicalized tool arguments.
+        result_ref:
+          type: string
+          description: Inline JSON or `s3://bucket/key` if larger than 300 KB.
+
+    SseEvent:
+      description: |
+        Discriminated union of all SSE payload shapes. The `event` property is
+        the discriminator and matches the SSE frame's `event:` line.
+      oneOf:
+        - $ref: "#/components/schemas/DeltaEvent"
+        - $ref: "#/components/schemas/ToolCallEvent"
+        - $ref: "#/components/schemas/ToolResultEvent"
+        - $ref: "#/components/schemas/ErrorEvent"
+        - $ref: "#/components/schemas/DoneEvent"
+      discriminator:
+        propertyName: event
+        mapping:
+          delta: "#/components/schemas/DeltaEvent"
+          tool_call: "#/components/schemas/ToolCallEvent"
+          tool_result: "#/components/schemas/ToolResultEvent"
+          error: "#/components/schemas/ErrorEvent"
+          done: "#/components/schemas/DoneEvent"
+
+    DeltaEvent:
+      type: object
+      required: [event, data]
+      additionalProperties: false
+      properties:
+        event:
+          type: string
+          const: delta
+        data:
+          type: object
+          required: [text]
+          additionalProperties: false
+          properties:
+            text:
+              type: string
+
+    ToolCallEvent:
+      type: object
+      required: [event, data]
+      additionalProperties: false
+      properties:
+        event:
+          type: string
+          const: tool_call
+        data:
+          type: object
+          required: [name, args]
+          additionalProperties: false
+          properties:
+            name:
+              type: string
+            args:
+              type: object
+              additionalProperties: true
+
+    ToolResultEvent:
+      type: object
+      required: [event, data]
+      additionalProperties: false
+      properties:
+        event:
+          type: string
+          const: tool_result
+        data:
+          type: object
+          required: [name, result_summary]
+          additionalProperties: false
+          properties:
+            name:
+              type: string
+            result_summary:
+              type: string
+
+    ErrorEvent:
+      type: object
+      required: [event, data]
+      additionalProperties: false
+      properties:
+        event:
+          type: string
+          const: error
+        data:
+          type: object
+          required: [code, message]
+          additionalProperties: false
+          properties:
+            code:
+              type: string
+              enum:
+                - throttled
+                - tool_failed
+                - internal
+                - forbidden
+                - bad_request
+                - temporary
+            message:
+              type: string
+
+    DoneEvent:
+      type: object
+      required: [event, data]
+      additionalProperties: false
+      properties:
+        event:
+          type: string
+          const: done
+        data:
+          type: object
+          required: [message_id, tokens_in, tokens_out]
+          additionalProperties: false
+          properties:
+            message_id:
+              type: string
+              format: uuid
+            tokens_in:
+              type: integer
+              format: int32
+              minimum: 0
+            tokens_out:
+              type: integer
+              format: int32
+              minimum: 0
+
+    HealthStatus:
+      type: object
+      required: [status, version]
+      additionalProperties: false
+      properties:
+        status:
+          type: string
+          enum: [ok, degraded]
+        version:
+          type: string
+          description: Build version, typically the git SHA.
+
+    ErrorEnvelope:
+      type: object
+      description: |
+        Minimal error response body. No stack traces, no internal detail.
+        `request_id` is the correlation id from `X-Request-Id` when present.
+      required: [error]
+      additionalProperties: false
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          additionalProperties: false
+          properties:
+            code:
+              type: string
+            message:
+              type: string
+            request_id:
+              type: string

@@ -1,0 +1,104 @@
+# Pre-commit hooks for the Agentic Streaming Pattern.
+# Install: scripts/install-hooks.sh
+# Run on all files (once): pre-commit run --all-files
+# Bypass for emergency (discouraged): git commit --no-verify
+
+default_language_version:
+  python: python3.12
+  node: "20.15.1"
+
+repos:
+  # --- Hygiene: line endings, trailing whitespace, file size, merge markers ---
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v5.0.0
+    hooks:
+      - id: trailing-whitespace
+        args: [--markdown-linebreak-ext=md]
+      - id: end-of-file-fixer
+      - id: check-added-large-files
+        args: [--maxkb=500]
+        exclude: ^agentic-streaming-pattern/frontend/package-lock\.json$
+      - id: check-merge-conflict
+      - id: check-yaml
+        args: [--allow-multiple-documents]
+      - id: check-json
+        exclude: ^agentic-streaming-pattern/infra/cdk\.json$ # has comments in block form that the basic parser tolerates but flag anyway — keep excluded only if needed
+      - id: check-toml
+      - id: mixed-line-ending
+        args: [--fix=lf]
+
+  # --- Secret scanning ---
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: v8.21.1
+    hooks:
+      - id: gitleaks
+
+  # --- Python (backend) ---
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.6.9
+    hooks:
+      - id: ruff
+        args: [--fix]
+        files: ^agentic-streaming-pattern/backend/.*\.py$
+      - id: ruff-format
+        files: ^agentic-streaming-pattern/backend/.*\.py$
+
+  # --- Prettier (frontend/infra/shared — JS/TS/JSON/YAML/MD) ---
+  - repo: https://github.com/pre-commit/mirrors-prettier
+    rev: v3.1.0
+    hooks:
+      - id: prettier
+        files: ^agentic-streaming-pattern/(frontend|infra|shared)/.*\.(ts|tsx|js|jsx|json|md|yml|yaml)$
+        # exclude generated / vendored stuff
+        exclude: |
+          (?x)^agentic-streaming-pattern/(
+            frontend/\.next/|
+            frontend/package-lock\.json|
+            infra/cdk\.out/|
+            infra/package-lock\.json|
+            .*/node_modules/
+          )
+
+  # --- ESLint (frontend + infra) ---
+  # Runs only on .ts/.tsx files in the two workspaces. ESLint config lives in each workspace.
+  # Uses local workspace deps (node_modules) via `language: system`.
+  - repo: local
+    hooks:
+      - id: eslint-frontend
+        name: ESLint (frontend)
+        language: system
+        entry: bash -c 'cd agentic-streaming-pattern/frontend && npx --no-install eslint --max-warnings=0'
+        files: ^agentic-streaming-pattern/frontend/.*\.(ts|tsx)$
+        pass_filenames: false
+      - id: eslint-infra
+        name: ESLint (infra)
+        language: system
+        entry: bash -c 'cd agentic-streaming-pattern/infra && npx --no-install eslint --ext .ts --max-warnings=0 .'
+        files: ^agentic-streaming-pattern/infra/.*\.ts$
+        pass_filenames: false
+
+  # --- TypeScript (frontend + infra) ---
+  - repo: local
+    hooks:
+      - id: typecheck-frontend
+        name: TypeScript typecheck (frontend)
+        language: system
+        entry: bash -c 'cd agentic-streaming-pattern/frontend && npm run typecheck'
+        files: ^agentic-streaming-pattern/frontend/.*\.(ts|tsx)$
+        pass_filenames: false
+      - id: typecheck-infra
+        name: TypeScript typecheck (infra)
+        language: system
+        entry: bash -c 'cd agentic-streaming-pattern/infra && npm run typecheck'
+        files: ^agentic-streaming-pattern/infra/.*\.ts$
+        pass_filenames: false
+
+  # --- OpenAPI (shared) ---
+  - repo: local
+    hooks:
+      - id: openapi-lint
+        name: Redocly OpenAPI lint
+        language: system
+        entry: bash -c 'cd agentic-streaming-pattern/shared && npx --yes @redocly/cli@latest lint openapi.yaml'
+        files: ^agentic-streaming-pattern/shared/openapi\.yaml$
+        pass_filenames: false

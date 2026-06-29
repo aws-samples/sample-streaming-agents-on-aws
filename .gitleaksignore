@@ -1,0 +1,3 @@
+# gitleaks false-positive ignore file.
+# Add fingerprints here in the format: <commit-sha>:<file>:<rule-id>
+# See: https://github.com/gitleaks/gitleaks#gitleaksignore

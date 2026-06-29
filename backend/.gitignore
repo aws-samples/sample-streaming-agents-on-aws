@@ -1,0 +1,16 @@
+# Python-specific ignores for the backend package.
+# These duplicate the repo-root .gitignore so engineers who open just
+# backend/ in an IDE still get sensible ignores.
+
+.venv/
+venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+dist/
+build/
+.coverage
+htmlcov/

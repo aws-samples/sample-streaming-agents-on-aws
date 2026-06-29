@@ -1,0 +1,17 @@
+{
+  "description": "CloudWatch Logs Insights saved queries deployed by ObservabilityStack. Each entry becomes a CfnQueryDefinition so operators can run them from the console without re-typing.",
+  "queries": [
+    {
+      "name": "ASP: last 50 tool calls for session X",
+      "queryString": "fields @timestamp, event, name, args_hash, result_size_bytes, duration_ms, status\n| filter session_id = \"REPLACE_SESSION_ID\"\n| filter event in [\"tool_call_start\", \"tool_call_end\"]\n| sort @timestamp desc\n| limit 50"
+    },
+    {
+      "name": "ASP: top 10 tools by call count",
+      "queryString": "fields @timestamp, event, name\n| filter event = \"tool_call_start\"\n| stats count(*) as calls by name\n| sort calls desc\n| limit 10"
+    },
+    {
+      "name": "ASP: all auth.denied in window",
+      "queryString": "fields @timestamp, reason, req_id\n| filter ispresent(`auth.denied`)\n| stats count(*) as denies by reason\n| sort denies desc"
+    }
+  ]
+}

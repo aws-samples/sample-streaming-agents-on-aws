@@ -1,0 +1,10 @@
+node_modules/
+cdk.out/
+.cdk.staging/
+cdk.context.json
+*.d.ts
+
+# Compiled JS (never ship ts-compiled js; tests use ts-node)
+# Keep test helpers in .ts; exclude stray JS outside test/
+*.js
+!test/**/*.js

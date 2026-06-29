@@ -1,0 +1,37 @@
+# Keep the build context lean — default is to copy the whole frontend/
+# tree, which includes node_modules (~400 MB), .next build output,
+# test artifacts, etc. We want only the source tree; the Dockerfile's
+# `deps` stage runs `npm ci` from package-lock.json.
+
+# Node artifacts
+node_modules
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# Next.js build artifacts (Dockerfile rebuilds them inside)
+.next
+out
+dist
+tsconfig.tsbuildinfo
+
+# Test + lint artifacts
+coverage
+.eslintcache
+.nyc_output
+
+# Local env + secrets
+.env
+.env.*
+*.pem
+*.key
+
+# Editor + OS
+.vscode
+.idea
+*.swp
+*.DS_Store
+
+# Git
+.git
+.gitignore

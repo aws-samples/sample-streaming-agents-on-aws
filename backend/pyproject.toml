@@ -1,0 +1,71 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "agentic-streaming-pattern-backend"
+version = "0.0.0"
+description = "Agent service for the Agentic Streaming Pattern (Strands + FastAPI on Bedrock)."
+requires-python = "==3.12.*"
+license = { text = "MIT-0" }
+authors = [{ name = "Agentic Streaming Pattern Authors" }]
+dependencies = [
+    "fastapi ~= 0.115",
+    "uvicorn[standard] ~= 0.30",
+    "sse-starlette ~= 2.1",
+    "strands-agents >= 0.1",
+    "boto3 ~= 1.35",
+    "botocore ~= 1.35",
+    "numpy ~= 1.26",
+    "scipy ~= 1.13",
+    "statsmodels ~= 0.14",
+    "pydantic ~= 2.9",
+    "structlog ~= 24.4",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest ~= 8.3",
+    "pytest-asyncio ~= 0.24",
+    "hypothesis ~= 6.112",
+    "ruff ~= 0.6",
+    "mypy ~= 1.11",
+    "moto[dynamodb,secretsmanager] ~= 5.0",
+    "types-requests",
+]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["app*"]
+exclude = ["tests*"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "PL", "SIM", "TID", "A", "C4", "S"]
+ignore = ["S101", "PLR2004"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**/*.py" = ["S101", "PLR2004"]
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
+
+[tool.mypy]
+strict = true
+python_version = "3.12"
+warn_unused_configs = true
+disallow_untyped_defs = true
+ignore_missing_imports = true
+plugins = ["pydantic.mypy"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+addopts = "-ra --strict-markers --strict-config -m 'not slow'"
+markers = [
+    "slow: marks tests as slow (deselected by default; run with `-m slow`)",
+]
